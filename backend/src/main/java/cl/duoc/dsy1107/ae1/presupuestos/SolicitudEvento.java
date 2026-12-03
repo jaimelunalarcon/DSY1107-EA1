@@ -1,6 +1,7 @@
 package cl.duoc.dsy1107.ae1.presupuestos;
 
 import java.time.Instant;
+import java.time.LocalDate;
 
 /**
  * Evento de dominio que emite {@link SolicitudPresupuestoService}. El dominio no
@@ -11,6 +12,9 @@ public record SolicitudEvento(
         long id,
         String titulo,
         int monto,
+        MonedaSolicitud moneda,
+        LocalDate fechaCompra,
+        Integer montoClp,
         String solicitante,
         CategoriaSolicitud categoria,
         EstadoSolicitud estado,
@@ -28,6 +32,9 @@ public record SolicitudEvento(
                 s.getId(),
                 s.getTitulo(),
                 s.getMonto(),
+                s.getMoneda(),
+                s.getFechaCompra(),
+                s.getMontoClp(),
                 s.getSolicitante(),
                 s.getCategoria(),
                 s.getEstado(),

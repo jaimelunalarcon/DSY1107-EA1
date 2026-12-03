@@ -1,0 +1,46 @@
+spring:
+  application:
+    name: fx-ms
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # Boot 4 usa Jackson 3 (tools.jackson) → JacksonJson* (no JsonSerializer de Jackson 2)
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      acks: all
+      properties:
+        spring.json.add.type.headers: false
+    consumer:
+      group-id: fx-monitor
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+        spring.json.trusted.packages: "*"
+        spring.json.value.default.type: cl.duoc.dsy1107.fx.dto.CotizacionMensaje
+        spring.json.use.type.headers: false
+
+fx:
+  topics:
+    usd: mercado.usd-clp
+    eur: mercado.eur-clp
+  partitions: 3
+  replication-factor: 1
+  retention-ms: 604800000
+  frankfurter-base-url: ${FX_API_URL:https://api.frankfurter.app}
+  umbral-alerta-porcentaje: 2.0
+  publish-interval-ms: 60000
+
+server:
+  port: 8083
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+logging:
+  level:
+    cl.duoc.dsy1107.fx: INFO

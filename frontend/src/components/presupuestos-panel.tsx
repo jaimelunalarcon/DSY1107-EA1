@@ -21,11 +21,22 @@ function etiquetaCategoria(c: Categoria | string | undefined) {
   return CATEGORIAS.find((x) => x.value === c)?.label.split(" — ")[0] ?? c ?? "—";
 }
 
+type Moneda = "CLP" | "USD" | "EUR";
+
+const MONEDAS: { value: Moneda; label: string }[] = [
+  { value: "CLP", label: "CLP — peso chileno" },
+  { value: "USD", label: "USD — dólar (cotización Kafka)" },
+  { value: "EUR", label: "EUR — euro (cotización Kafka)" },
+];
+
 type Solicitud = {
   id: number;
   titulo: string;
   descripcion: string;
   monto: number;
+  moneda: Moneda;
+  fechaCompra: string;
+  montoClp: number | null;
   categoria: Categoria;
   solicitante: string;
   estado: Estado;
@@ -52,12 +63,16 @@ function scopesFromToken(accessToken: string): string[] {
   }
 }
 
-function formatoMonto(n: number) {
+function formatoMonto(n: number, moneda: Moneda = "CLP") {
   return new Intl.NumberFormat("es-CL", {
     style: "currency",
-    currency: "CLP",
-    maximumFractionDigits: 0,
+    currency: moneda,
+    maximumFractionDigits: moneda === "CLP" ? 0 : 2,
   }).format(n);
+}
+
+function hoyISO() {
+  return new Date().toISOString().slice(0, 10);
 }
 
 function formatoFecha(iso: string) {
@@ -67,6 +82,27 @@ function formatoFecha(iso: string) {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(d);
+}
+
+/** Solo día (fecha de compra / cotización). */
+function formatoDia(isoFecha: string) {
+  const d = new Date(`${isoFecha}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return isoFecha;
+  return new Intl.DateTimeFormat("es-CL", { dateStyle: "long" }).format(d);
+}
+
+/** Tasa implícita CLP por unidad (montoClp / monto) tras liquidar. */
+function tasaClpImplicita(monto: number, montoClp: number) {
+  if (monto <= 0) return null;
+  return montoClp / monto;
+}
+
+function formatoTasa(tasa: number, moneda: Moneda) {
+  return new Intl.NumberFormat("es-CL", {
+    style: "currency",
+    currency: "CLP",
+    maximumFractionDigits: 2,
+  }).format(tasa) + ` / 1 ${moneda}`;
 }
 
 export function PresupuestosPanel({ accessToken, email }: PresupuestosPanelProps) {
@@ -83,6 +119,8 @@ export function PresupuestosPanel({ accessToken, email }: PresupuestosPanelProps
   const [descripcion, setDescripcion] = useState("");
   const [monto, setMonto] = useState("");
   const [categoria, setCategoria] = useState<Categoria>("VIATICOS");
+  const [moneda, setMoneda] = useState<Moneda>("CLP");
+  const [fechaCompra, setFechaCompra] = useState(hoyISO());
   const [editandoId, setEditandoId] = useState<number | null>(null);
   const [comentario, setComentario] = useState<Record<number, string>>({});
   const [aEliminar, setAEliminar] = useState<Solicitud | null>(null);
@@ -136,6 +174,8 @@ export function PresupuestosPanel({ accessToken, email }: PresupuestosPanelProps
     setDescripcion(s.descripcion);
     setMonto(String(s.monto));
     setCategoria(s.categoria ?? "OTRO");
+    setMoneda(s.moneda ?? "CLP");
+    setFechaCompra(s.fechaCompra ?? hoyISO());
   }
 
   function cancelarForm() {
@@ -144,6 +184,8 @@ export function PresupuestosPanel({ accessToken, email }: PresupuestosPanelProps
     setDescripcion("");
     setMonto("");
     setCategoria("VIATICOS");
+    setMoneda("CLP");
+    setFechaCompra(hoyISO());
   }
 
   async function onSubmit(e: FormEvent) {
@@ -153,6 +195,8 @@ export function PresupuestosPanel({ accessToken, email }: PresupuestosPanelProps
       titulo: titulo.trim(),
       descripcion: descripcion.trim(),
       monto: Number(monto),
+      moneda,
+      fechaCompra,
       categoria,
     };
 
@@ -278,7 +322,52 @@ export function PresupuestosPanel({ accessToken, email }: PresupuestosPanelProps
                     {etiquetaCategoria(s.categoria)}
                   </p>
                   <p className="mt-1 text-sm text-gray-600">{s.descripcion}</p>
-                  <p className="mt-2 text-sm text-gray-800">{formatoMonto(s.monto)}</p>
+                  {s.moneda && s.moneda !== "CLP" ? (
+                    <div className="mt-2 space-y-1 text-sm text-gray-800">
+                      <p>
+                        Gasto:{" "}
+                        <span className="font-medium">
+                          {formatoMonto(s.monto, s.moneda)}
+                        </span>
+                        <span className="text-gray-500">
+                          {" "}
+                          · fecha de compra {formatoDia(s.fechaCompra)}
+                        </span>
+                      </p>
+                      {s.montoClp != null ? (
+                        <>
+                          <p className="text-gray-600">
+                            Cotización {s.moneda}→CLP ese día:{" "}
+                            <span className="font-medium text-gray-800">
+                              {formatoTasa(
+                                tasaClpImplicita(s.monto, s.montoClp) ?? 0,
+                                s.moneda,
+                              )}
+                            </span>
+                            <span className="text-gray-500">
+                              {" "}
+                              (stream Kafka / fx-ms)
+                            </span>
+                          </p>
+                          <p>
+                            Monto a devolver:{" "}
+                            <span className="font-semibold text-emerald-800">
+                              {formatoMonto(s.montoClp, "CLP")}
+                            </span>
+                          </p>
+                        </>
+                      ) : (
+                        <p className="text-amber-800">
+                          Aún sin liquidar: al aprobar se usará la cotización{" "}
+                          {s.moneda}→CLP de {formatoDia(s.fechaCompra)}.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-sm text-gray-800">
+                      {formatoMonto(s.monto, "CLP")}
+                    </p>
+                  )}
               </div>
 
               {s.comentarioAdmin ? (
@@ -400,8 +489,37 @@ export function PresupuestosPanel({ accessToken, email }: PresupuestosPanelProps
                   maxLength={1000}
                 />
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-gray-950">Moneda</label>
+                  <select
+                    className="mt-1 w-full rounded-lg border border-black/10 px-3 py-2 text-sm"
+                    value={moneda}
+                    onChange={(e) => setMoneda(e.target.value as Moneda)}
+                    required
+                  >
+                    {MONEDAS.map((m) => (
+                      <option key={m.value} value={m.value}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-950">Fecha de compra</label>
+                  <input
+                    type="date"
+                    className="mt-1 w-full rounded-lg border border-black/10 px-3 py-2 text-sm"
+                    value={fechaCompra}
+                    onChange={(e) => setFechaCompra(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
               <div>
-                <label className="block text-sm font-medium text-gray-950">Monto (CLP)</label>
+                <label className="block text-sm font-medium text-gray-950">
+                  Monto ({moneda})
+                </label>
                 <input
                   type="number"
                   min={1}

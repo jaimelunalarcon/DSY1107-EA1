@@ -1,4 +1,4 @@
-name: Microservicios RabbitMQ Compile
+name: Microservicios Compile
 
 on:
   push:
@@ -6,6 +6,8 @@ on:
     paths:
       - 'notificaciones-ms/**'
       - 'rabbit-admin-ms/**'
+      - 'fx-ms/**'
+      - 'kafka-admin-ms/**'
       - '.github/workflows/microservicios_compile.yml'
 
 jobs:
@@ -17,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        modulo: [notificaciones-ms, rabbit-admin-ms]
+        modulo: [notificaciones-ms, rabbit-admin-ms, fx-ms, kafka-admin-ms]
 
     steps:
       - name: Checkout
@@ -30,7 +32,12 @@ jobs:
           java-version: '21'
           cache: maven
 
-      # Las pruebas no necesitan broker: los listeners se prueban con un Channel simulado.
-      - name: Build + tests
+      # Rabbit: listeners con Channel simulado. Kafka: package sin broker en CI.
+      - name: Build
         working-directory: ${{ matrix.modulo }}
-        run: ./mvnw --batch-mode --no-transfer-progress verify
+        run: |
+          if [ "${{ matrix.modulo }}" = "fx-ms" ] || [ "${{ matrix.modulo }}" = "kafka-admin-ms" ]; then
+            ./mvnw --batch-mode --no-transfer-progress -DskipTests package
+          else
+            ./mvnw --batch-mode --no-transfer-progress verify
+          fi

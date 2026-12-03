@@ -55,6 +55,8 @@ backend:
     origenes:
       - http://localhost:4200
       - http://localhost:5173
+      - http://127.0.0.1:5173
+      - http://[::1]:5173
 
 # /actuator/health es el health check de la task ECS. RabbitMQ no entra en el
 # health: si el broker cae, el API de presupuestos debe seguir sano.
@@ -71,6 +73,10 @@ management:
       show-details: never
       probes:
         enabled: false
+
+# fx-ms (EP5): cotizaciones alimentadas por Kafka. En ECS se pisa con FX_BASE_URL.
+fx:
+  base-url: ${FX_BASE_URL:http://localhost:8083}
 
 logging:
   level:

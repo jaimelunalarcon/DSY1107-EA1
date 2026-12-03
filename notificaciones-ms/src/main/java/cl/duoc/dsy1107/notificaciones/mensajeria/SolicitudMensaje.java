@@ -5,6 +5,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 
 import java.time.Instant;
+import java.time.LocalDate;
 
 /** Contrato JSON que publica el backend de presupuestos (mismos campos). */
 public record SolicitudMensaje(
@@ -12,6 +13,9 @@ public record SolicitudMensaje(
         @Positive long solicitudId,
         @NotBlank String titulo,
         @Positive int monto,
+        String moneda,
+        LocalDate fechaCompra,
+        Integer montoClp,
         @NotBlank String solicitante,
         String categoria,
         @NotBlank String estado,

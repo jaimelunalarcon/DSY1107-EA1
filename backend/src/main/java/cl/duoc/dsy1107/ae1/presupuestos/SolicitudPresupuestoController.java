@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -51,6 +52,10 @@ public class SolicitudPresupuestoController {
             @Positive(message = "el monto debe ser mayor que cero")
             int monto,
 
+            MonedaSolicitud moneda,
+
+            LocalDate fechaCompra,
+
             @NotNull(message = "la categoria es obligatoria")
             CategoriaSolicitud categoria,
 
@@ -60,7 +65,7 @@ public class SolicitudPresupuestoController {
             String solicitante) {
     }
 
-    /** Edicion: titulo, descripcion, monto y categoria (el solicitante no cambia). */
+    /** Edicion: titulo, descripcion, monto, moneda, fecha y categoria. */
     public record SolicitudEdicion(
             @NotBlank(message = "el titulo es obligatorio")
             @Size(max = 160, message = "el titulo no puede pasar de 160 caracteres")
@@ -72,6 +77,10 @@ public class SolicitudPresupuestoController {
 
             @Positive(message = "el monto debe ser mayor que cero")
             int monto,
+
+            MonedaSolicitud moneda,
+
+            LocalDate fechaCompra,
 
             @NotNull(message = "la categoria es obligatoria")
             CategoriaSolicitud categoria) {
@@ -90,6 +99,9 @@ public class SolicitudPresupuestoController {
             String titulo,
             String descripcion,
             int monto,
+            MonedaSolicitud moneda,
+            LocalDate fechaCompra,
+            Integer montoClp,
             CategoriaSolicitud categoria,
             String solicitante,
             EstadoSolicitud estado,
@@ -103,6 +115,9 @@ public class SolicitudPresupuestoController {
                     s.getTitulo(),
                     s.getDescripcion(),
                     s.getMonto(),
+                    s.getMoneda(),
+                    s.getFechaCompra(),
+                    s.getMontoClp(),
                     s.getCategoria(),
                     s.getSolicitante(),
                     s.getEstado(),
@@ -128,6 +143,8 @@ public class SolicitudPresupuestoController {
                 datos.titulo(),
                 datos.descripcion(),
                 datos.monto(),
+                datos.moneda(),
+                datos.fechaCompra(),
                 datos.solicitante(),
                 datos.categoria());
         SolicitudVista vista = SolicitudVista.de(creada);
@@ -138,7 +155,13 @@ public class SolicitudPresupuestoController {
     public SolicitudVista actualizar(@PathVariable long id, @Valid @RequestBody SolicitudEdicion datos) {
         return SolicitudVista.de(
                 servicio.actualizar(
-                        id, datos.titulo(), datos.descripcion(), datos.monto(), datos.categoria()));
+                        id,
+                        datos.titulo(),
+                        datos.descripcion(),
+                        datos.monto(),
+                        datos.moneda(),
+                        datos.fechaCompra(),
+                        datos.categoria()));
     }
 
     @DeleteMapping("/{id}")
@@ -151,5 +174,14 @@ public class SolicitudPresupuestoController {
     @PostMapping("/{id}/decision")
     public SolicitudVista decidir(@PathVariable long id, @Valid @RequestBody DecisionNueva datos) {
         return SolicitudVista.de(servicio.decidir(id, datos.estado(), datos.comentario()));
+    }
+
+    /**
+     * Calcula monto_clp con la cotización Kafka/fx-ms de la fecha de compra.
+     * Útil para demo sin aprobar aún, o para reintentar si fx-ms estaba caído.
+     */
+    @PostMapping("/{id}/liquidar")
+    public SolicitudVista liquidar(@PathVariable long id) {
+        return SolicitudVista.de(servicio.liquidar(id));
     }
 }

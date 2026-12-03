@@ -10,6 +10,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 import java.time.Instant;
+import java.time.LocalDate;
 
 /**
  * Una fila de solicitud_presupuesto. No sale por HTTP: el controlador convierte
@@ -29,9 +30,21 @@ public class SolicitudPresupuesto {
     @Column(nullable = false, length = 1000)
     private String descripcion;
 
-    /** Pesos chilenos, entero. */
+    /** Monto en la moneda indicada (entero). */
     @Column(nullable = false)
     private int monto;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 3)
+    private MonedaSolicitud moneda;
+
+    /** Fecha del gasto/compra (base para cotizar USD/EUR). */
+    @Column(name = "fecha_compra", nullable = false)
+    private LocalDate fechaCompra;
+
+    /** Equivalente en CLP tras liquidar; en CLP suele igualar a monto. */
+    @Column(name = "monto_clp")
+    private Integer montoClp;
 
     @Column(nullable = false, length = 320)
     private String solicitante;
@@ -60,16 +73,23 @@ public class SolicitudPresupuesto {
             String titulo,
             String descripcion,
             int monto,
+            MonedaSolicitud moneda,
+            LocalDate fechaCompra,
             String solicitante,
             CategoriaSolicitud categoria,
             Instant creadoEn) {
         this.titulo = titulo;
         this.descripcion = descripcion;
         this.monto = monto;
+        this.moneda = moneda == null ? MonedaSolicitud.CLP : moneda;
+        this.fechaCompra = fechaCompra;
         this.solicitante = solicitante;
         this.categoria = categoria;
         this.estado = EstadoSolicitud.PENDIENTE;
         this.creadoEn = creadoEn;
+        if (this.moneda == MonedaSolicitud.CLP) {
+            this.montoClp = monto;
+        }
     }
 
     public Long getId() {
@@ -86,6 +106,18 @@ public class SolicitudPresupuesto {
 
     public int getMonto() {
         return monto;
+    }
+
+    public MonedaSolicitud getMoneda() {
+        return moneda;
+    }
+
+    public LocalDate getFechaCompra() {
+        return fechaCompra;
+    }
+
+    public Integer getMontoClp() {
+        return montoClp;
     }
 
     public String getSolicitante() {
@@ -113,16 +145,32 @@ public class SolicitudPresupuesto {
     }
 
     public void actualizarPendiente(
-            String titulo, String descripcion, int monto, CategoriaSolicitud categoria) {
+            String titulo,
+            String descripcion,
+            int monto,
+            MonedaSolicitud moneda,
+            LocalDate fechaCompra,
+            CategoriaSolicitud categoria) {
         this.titulo = titulo;
         this.descripcion = descripcion;
         this.monto = monto;
+        this.moneda = moneda == null ? MonedaSolicitud.CLP : moneda;
+        this.fechaCompra = fechaCompra;
         this.categoria = categoria;
+        if (this.moneda == MonedaSolicitud.CLP) {
+            this.montoClp = monto;
+        } else {
+            this.montoClp = null;
+        }
     }
 
     public void decidir(EstadoSolicitud nuevo, String comentario, Instant cuando) {
         this.estado = nuevo;
         this.comentarioAdmin = comentario;
         this.decididoEn = cuando;
+    }
+
+    public void liquidarEnClp(int montoClp) {
+        this.montoClp = montoClp;
     }
 }

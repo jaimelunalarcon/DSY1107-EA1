@@ -1,0 +1,18 @@
+spring:
+  application:
+    name: kafka-admin-ms
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+
+server:
+  port: 8084
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+logging:
+  level:
+    cl.duoc.dsy1107.kadmin: INFO
