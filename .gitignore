@@ -86,5 +86,12 @@ override.tf.json
 *.swo
 *~
 
+# Python (informes / scripts locales)
+.venv/
+.venv-*/
+venv/
+__pycache__/
+*.pyc
+
 # runtime local (dev-up)
 .dev/

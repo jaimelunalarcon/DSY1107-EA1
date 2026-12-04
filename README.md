@@ -1,271 +1,202 @@
-# DSY1107 — Presupuestos (EA1 + EP2 RabbitMQ + EP5 Kafka)
-
-## 1. Objetivo
-
-El sistema gestiona **solicitudes de presupuesto** (trabajador crea/edita; administrador decide) con Cognito PKCE, API Gateway y backend Spring Boot en ECS. En EP2 se agrega mensajería asíncrona con **RabbitMQ**: al crear o decidir una solicitud el backend publica eventos; `notificaciones-ms` los consume (notificación, ticket y auditor DLQ). Un microservicio aparte (`rabbit-admin-ms`) administra topología por REST.
-
-En **EP5** se suma **Kafka** para el stream de cotizaciones USD/EUR→CLP (`fx-ms`), sin reemplazar Rabbit: Rabbit sigue siendo la cola operativa; Kafka alimenta liquidaciones de viáticos por `fechaCompra`. `kafka-admin-ms` administra tópicos por REST. Cognito y el contrato base de `/presupuestos` se mantienen (se agregan `moneda`, `fechaCompra`, `montoClp` y `POST /{id}/liquidar`).
+# DSY1107 — EP3 Kafka (cotizaciones FX + liquidación de viáticos)
 
 Repositorio: https://github.com/jaimelunalarcon/DSY1107-EA1
 
-## 2. Arquitectura
+## 1. Entrega actual (EP3)
+
+Esta entrega adapta el negocio de **presupuestos / viáticos** a un **stream de cotizaciones USD/EUR→CLP** con **Apache Kafka**, sin reemplazar RabbitMQ.
+
+| Necesidad de negocio | Cómo la resuelve Kafka |
+| --- | --- |
+| Cotización del día de compra (`fechaCompra`) | Log retenido en tópicos `mercado.usd-clp` / `mercado.eur-clp` |
+| Varios lectores del mismo dato | Consumer groups `fx-monitor` y `fx-historial` |
+| Liquidar al aprobar | Backend consulta `fx-ms` → `montoClp = monto × tasa` |
+| Mensajes inválidos | Validación + `FixedBackOff` + DLT `*.DLT` |
+
+**No sustituye EP2:** Rabbit sigue siendo la cola operativa (`solicitud.creada` / `solicitud.decidida`). Kafka alimenta el dato de mercado; al aprobar, Rabbit publica la decisión como siempre.
+
+### 1.1 Contexto breve (EA1 + EP2)
+
+| Entrega | Rol (resumen) |
+| --- | --- |
+| **EA1** | SPA React + Cognito PKCE + API Gateway + backend presupuestos (ECS/RDS) |
+| **EP2** | RabbitMQ (notificación, ticket, DLQ) + `rabbit-admin-ms` |
+| **EP3** | Kafka + ZooKeeper + `fx-ms` + `kafka-admin-ms` + puente `moneda` / `fechaCompra` / `montoClp` |
+
+Detalle Rabbit/Cognito: secciones al final y `arquitectura.mmd`.
+
+---
+
+## 2. Arquitectura EP3
 
 ```text
-React (Amplify)
-  |
-  +--> Cognito OAuth2 Authorization Code + PKCE
-          |
-          v
-      API Gateway (JWT + scopes)
-          |
-          v
-      Backend Spring Boot (ECS)
-          |
-          +--> RDS PostgreSQL
-          |
-          +--> RabbitMQ (direct exchange)     [EP2 · ops]
-          |         |
-          |         +--> cola solicitud-creada --> Notificación
-          |         +--> cola solicitud-decidida --> Ticket
-          |         +--> DLX --> DLQ --> Auditor
-          |
-          +--> fx-ms HTTP (cotización por fecha)  [EP5 · liquidar]
-                    ^
-                    |
-              Kafka topics mercado.usd-clp / mercado.eur-clp
-                    ^
-              fx-ms productor (Frankfurter) + grupos fx-monitor / fx-historial
+Frankfurter (o mock)
+        |
+        v
+   fx-ms productor  ----->  mercado.usd-clp / mercado.eur-clp
+        |                              |
+        |                    +---------+----------+
+        |                    |                    |
+        |              fx-monitor           fx-historial
+        |           (alertas Δ%)         (CotizacionStore)
+        |                                         |
+        |                                         v
+   GET /api/cotizaciones/{moneda}?fecha=... <--- store / Frankfurter
+        ^
+        |
+   Backend (aprobar / liquidar) ---> montoClp en BD
+        |
+        +-- Rabbit (EP2) solicitud.decidida --> tickets
 
-Rabbit Admin (:8082) · Kafka Admin (:8084) · Kafka UI (:8090)
+ZooKeeper (:2181) coordina el broker Kafka (:9092)
+Kafka UI (:8090) · kafka-admin-ms (:8084)
 ```
 
-RabbitMQ corre en **EC2 + Docker** (3 nodos, colas quorum). Kafka local en `docker/kafka`. Backend, notificaciones y admins en **ECS Fargate** (Kafka/fx aún local o a desplegar). Diagrama: `arquitectura.mmd`.
+Stack local: `docker/kafka` → **ZooKeeper + Kafka + Kafka UI**. Las apps (`fx-ms`, `kafka-admin-ms`, backend) hablan con el **broker** (`localhost:9092`), no con ZooKeeper.
 
-## 3. Topología RabbitMQ
+---
 
-Nombres centralizados en `mensajeria` de cada `application.yml` (`MensajeriaProperties`). No van hardcodeados en el dominio.
+## 3. ZooKeeper en este proyecto
 
-| Recurso | Nombre |
+ZooKeeper (`ep5-zookeeper`, puerto **2181**) es el servicio de **coordinación** del Kafka en modo ZK (imagen Confluent 7.5):
+
+- Metadatos de brokers, controller y tópicos/particiones
+- Kafka arranca con `depends_on: zookeeper` y `KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181`
+- **No** transporta cotizaciones ni reemplaza Rabbit; el stream va por Kafka
+
+Archivo: `docker/kafka/docker-compose.yml`.
+
+---
+
+## 4. Tópicos, productor y consumidores
+
+| Tópico | Uso |
 | --- | --- |
-| Exchange de negocio (direct) | `presupuestos.exchange` |
-| Dead letter exchange (direct) | `presupuestos.dlx` |
-| Cola notificaciones | `presupuestos.notificaciones.solicitud-creada` |
-| Cola tickets | `presupuestos.tickets.solicitud-decidida` |
-| DLQ | `presupuestos.dlq` |
-
-| Exchange | Routing key | Cola destino |
-| --- | --- | --- |
-| `presupuestos.exchange` | `solicitud.creada` | `presupuestos.notificaciones.solicitud-creada` |
-| `presupuestos.exchange` | `solicitud.decidida` | `presupuestos.tickets.solicitud-decidida` |
-| `presupuestos.dlx` | `solicitud.dead` | `presupuestos.dlq` |
-
-Declaración: `notificaciones-ms/.../mensajeria/RabbitTopologiaConfig.java` (beans `Queue` / `Exchange` / `Binding` por caso de uso). Colas **quorum** durables, con DLX, `x-delivery-limit` y TTL. El backend declara el exchange de publicación.
-
-## 4. Flujo de eventos
-
-- Al **crear** → publica `solicitud.creada` → listener de notificaciones.
-- Al **decidir** (aprobar/rechazar) → publica `solicitud.decidida` → listener de tickets.
-
-Productor: `backend/.../mensajeria/SolicitudEventoPublisher.java` (`@TransactionalEventListener(AFTER_COMMIT)`).  
-Consumidores en `notificaciones-ms`: `SolicitudCreadaListener`, `SolicitudDecididaListener`, `DeadLetterListener`.
-
-Si Rabbit falla al publicar, el negocio HTTP sigue; solo se registra el error.
-
-## 5. Confiabilidad y entrega
-
-- ACK **manual**, `prefetch: 1`.
-- Error recuperable → NACK con requeue (hasta 3 intentos vía `x-delivery-count`).
-- Error permanente / reintentos agotados / excepción inesperada → NACK sin requeue → DLQ.
-- Política en `ManejoDeFallos`; el auditor loguea `x-death` en CloudWatch.
-
-Demo forzada en el título de la solicitud:
-
-| Marca | Efecto |
-| --- | --- |
-| `#temporal` | 3 reintentos y luego DLQ |
-| `#permanente` | DLQ inmediata |
-
-Listeners pausables: `GET/POST /api/listeners/...` en notificaciones-ms (útil para ver mensajes Ready en Management).
-
-## 6. Clúster RabbitMQ
-
-### 6.1 Local
-
-`docker/rabbitmq/docker-compose.yml`: nodos `ep2-rabbitmq-1/2/3`, puertos AMQP `5672-5674`, Management `15672-15674`. Credenciales por defecto: `admin` / `admin123`.
-
-### 6.2 AWS
-
-Una EC2 con Docker Compose (3 contenedores). Management en `http://<IP_PUBLICA>:15672`. AMQP solo desde el SG de las tasks ECS.
-
-Failover controlado (Session Manager):
-
-```bash
-sudo docker stop ep2-rabbitmq-2   # o el nodo que no exponga :15672
-# cluster 2/3; colas quorum siguen; crear solicitud → ACK en CloudWatch
-sudo docker start ep2-rabbitmq-2
-```
-
-Si se para `ep2-rabbitmq-1`, `:15672` cae; usar `:15673` / `:15674` o reiniciar el nodo 1.
-
-**Nota:** los 3 nodos están en un solo host EC2: hay resiliencia a nivel de proceso/nodo Docker, no HA ante pérdida de toda la instancia.
-
-## 7. Rabbit Admin REST API
-
-Prefijo `/api/rabbitmq` (`rabbit-admin-ms`):
-
-| Método | Ruta | Respuesta típica |
-| --- | --- | --- |
-| POST | `/api/rabbitmq/queues` | 201 + Location |
-| GET | `/api/rabbitmq/queues/{nombre}` | 200 / 404 |
-| DELETE | `/api/rabbitmq/queues/{nombre}` | 204 / 404 / 409 |
-| DELETE | `/api/rabbitmq/queues/{nombre}/messages` | 200 |
-| POST | `/api/rabbitmq/exchanges` | 201 |
-| DELETE | `/api/rabbitmq/exchanges/{nombre}` | 204 / 404 |
-| POST | `/api/rabbitmq/bindings` | 201 |
-| DELETE | `/api/rabbitmq/bindings?exchange=&cola=&routingKey=` | 204 |
-
-Controller delgado → `RabbitAdminService`. Recursos con prefijo `presupuestos.` protegidos (**409**). DTOs con `@Valid` → **400** si el nombre está vacío o la config es inválida.
-
-## 8. EP5 — Kafka (cotizaciones USD/EUR)
-
-### 8.1 Por qué Kafka y no Rabbit
-
-| | RabbitMQ (EP2) | Kafka (EP5) |
-| --- | --- | --- |
-| Rol | Cola de trabajo (notificar, ticket, ACK/DLQ) | Stream de mercado (muchos lectores, retención) |
-| Modelo | Mensaje consumido y sale de la cola | Log particionado; cada **consumer group** avanza su offset |
-| Caso | `solicitud.creada` / `solicitud.decidida` | Cotizaciones `mercado.usd-clp` / `mercado.eur-clp` |
-
-### 8.2 Tópicos y consumer groups
-
-| Tópico | Contenido |
-| --- | --- |
-| `mercado.usd-clp` | Eventos `CotizacionMensaje` (USD→CLP) |
-| `mercado.eur-clp` | Eventos `CotizacionMensaje` (EUR→CLP) |
-| `*.DLT` | Dead letter tras reintentos |
+| `mercado.usd-clp` | Eventos `CotizacionMensaje` USD→CLP |
+| `mercado.eur-clp` | Eventos `CotizacionMensaje` EUR→CLP |
+| `mercado.*.DLT` | Dead letter tras error / reintentos |
 
 | Group id | Función |
 | --- | --- |
-| `fx-monitor` | Alertas si la tasa varía ≥ umbral |
-| `fx-historial` | Alimenta store en memoria para liquidar |
+| `fx-monitor` | Alerta si la tasa varía ≥ umbral (`fx.umbral-alerta-porcentaje`) |
+| `fx-historial` | Persiste en `CotizacionStore` (clave `moneda\|fecha`) para liquidar |
 
-Productor: `fx-ms` consulta Frankfurter y publica cada ~60s. Validación + `DefaultErrorHandler` (backoff + DLT).
+- **Productor:** `CotizacionProductor` publica ~cada 60s (Frankfurter; mock si la API falla). Key = moneda.
+- **Idempotencia:** el store hace `put` por fecha; reprocesar no duplica efectos. La liquidación en backend es idempotente si ya existe `montoClp`.
 
-### 8.3 Puente de negocio (viáticos)
+Código clave:
 
-1. Solicitud con `moneda` USD/EUR y `fechaCompra`.
-2. Al **aprobar** (o `POST /presupuestos/{id}/liquidar`), el backend llama `fx-ms` → `GET /api/cotizaciones/{moneda}?fecha=...`.
-3. Calcula `montoClp = monto * tasa` y lo persiste; Rabbit sigue publicando `solicitud.decidida` como en EP2.
+- `fx-ms/.../servicio/CotizacionProductor.java`
+- `fx-ms/.../kafka/CotizacionConsumidores.java`
+- `fx-ms/.../servicio/CotizacionStore.java`
+- `fx-ms/.../config/KafkaTopologiaConfig.java`
 
-### 8.4 Local
+---
 
-```bash
-docker compose -f docker/kafka/docker-compose.yml up -d
-# Kafka UI: http://localhost:8090 · bootstrap: localhost:9092
+## 5. FixedBackOff y DLT
 
-cd fx-ms && ./mvnw spring-boot:run          # :8083
-cd kafka-admin-ms && ./mvnw spring-boot:run # :8084
-# Backend ya apunta fx.base-url=http://localhost:8083
+En `KafkaTopologiaConfig`:
+
+```java
+new DeadLetterPublishingRecoverer(template,
+    (record, ex) -> new TopicPartition(record.topic() + ".DLT", record.partition()));
+new DefaultErrorHandler(recoverer, new FixedBackOff(1_000L, 2L));
+handler.addNotRetryableExceptions(IllegalArgumentException.class);
 ```
 
-### 8.5 Kafka Admin REST (`:8084`)
+| Decisión | Motivo |
+| --- | --- |
+| **FixedBackOff(1s, 2 reintentos)** | Errores típicos son dato inválido o fallo corto; intervalo fijo, predecible y fácil de evidenciar |
+| **Sufijo `.DLT`** | El default de Spring es `-dlt`; aquí se fuerza `.DLT` para coincidir con los `NewTopic` |
+| **`IllegalArgumentException` no reintentable** | `tasaClp ≤ 0` no mejora con espera → DLT |
+
+Evidencia típica: publicar `tasaClp = -1` → mensaje en `mercado.eur-clp.DLT` (Kafka UI).
+
+También: `ErrorHandlingDeserializer` en `application.yml` para no trabar el group con JSON corrupto.
+
+---
+
+## 6. Puente de negocio (panel)
+
+1. Solicitud con `moneda` (CLP/USD/EUR) y `fechaCompra`.
+2. Al **aprobar** (o `POST /presupuestos/{id}/liquidar`) el backend llama `fx-ms`.
+3. Persiste `montoClp`; el front muestra gasto, cotización del día y **monto a devolver**.
+4. Rabbit sigue publicando `solicitud.decidida`.
+
+Archivos: `backend/.../fx/CotizacionCliente.java`, `SolicitudPresupuestoService.java`, `frontend/.../presupuestos-panel.tsx`, migración `V4__moneda_fecha_compra.sql`.
+
+---
+
+## 7. kafka-admin-ms (`:8084`)
 
 | Método | Ruta | Descripción |
 | --- | --- | --- |
-| GET | `/api/topicos` | Lista tópicos (+ retención) |
-| POST | `/api/topicos` | Crea tópico (`nombre`, `particiones`, `replicas`, `retentionMs`) |
+| GET | `/api/topicos` | Lista (+ `retention.ms`) |
+| POST | `/api/topicos` | Crea tópico |
+| PUT | `/api/topicos/{nombre}/config` | Config (p. ej. `retention.ms`) |
 | DELETE | `/api/topicos/{nombre}` | Elimina |
-| PUT | `/api/topicos/{nombre}/config` | Actualiza configs (p. ej. `retention.ms`) |
 
-## 9. Seguridad (EA1)
+`retention.ms` controla cuánto tiempo el log conserva cotizaciones para liquidar por fecha.
 
-- Cognito Hosted UI, Authorization Code + PKCE.
-- Grupos `trabajadores` / `administradores`; Lambda pre-token agrega scopes.
-- API Gateway valida JWT/scopes; backend resource server.
+---
 
-| Ruta | Scope |
-| --- | --- |
-| `GET /presupuestos` | `presupuestos/read` |
-| `POST` / `PUT` / `DELETE` | `presupuestos/write` |
-| `POST /presupuestos/{id}/decision` | `presupuestos/decidir` |
-
-## 10. Frontend
-
-SPA **React** (Vite) en Amplify. Config runtime en `frontend/public/config.json` (no subir secretos). Local: `./deploy.sh --config-local` y `npm run dev`. Formulario con moneda (CLP/USD/EUR) y fecha de compra; al aprobar se muestra `montoClp` si aplica.
-
-## 11. Ejecución
-
-### AWS (entrega)
+## 8. Cómo correr EP3 (local)
 
 ```bash
-cd terraform && terraform apply
-terraform output rabbitmq_management_url
+# Opción recomendada
+./scripts/dev-up.sh          # Docker Kafka (+ Rabbit si aplica) + jars
+./scripts/dev-down.sh        # parar
 
-./scripts/publicar-ecs.sh
-./scripts/publicar-ms-ecs.sh notificaciones-ms
-./scripts/publicar-ms-ecs.sh rabbit-admin-ms
-./deploy.sh
+# Manual
+docker compose -f docker/kafka/docker-compose.yml up -d
+# UI: http://localhost:8090 · bootstrap: localhost:9092 · ZK: 2181
+
+cd fx-ms && ./mvnw -DskipTests package && java -jar target/fx-ms.jar          # :8083
+cd kafka-admin-ms && ./mvnw -DskipTests package && java -jar target/kafka-admin-ms.jar  # :8084
+cd backend && ./mvnw -DskipTests package && java -jar target/backend.jar     # :8080
+./deploy.sh --config-local --api-local && cd frontend && npm run dev         # :5173
 ```
 
-| Pieza | Dónde |
-| --- | --- |
-| RabbitMQ 3 nodos | EC2 + Docker |
-| backend / notificaciones / admin | ECS Fargate (`:8080` / `:8081` / `:8082`) |
-| Frontend | Amplify |
-| Auth / API / BD | Cognito, API Gateway, RDS |
-| Kafka / fx-ms / kafka-admin | Local EP5 (`docker/kafka`, `:8083` / `:8084`) |
-
-### Local (desarrollo)
+Publicar cotización de una fecha (demo liquidación):
 
 ```bash
-docker compose -f docker/rabbitmq/docker-compose.yml up -d --wait
-docker compose -f docker/kafka/docker-compose.yml up -d
-# Rabbit UI: http://localhost:15672 · Kafka UI: http://localhost:8090
-
-cd notificaciones-ms && ./mvnw spring-boot:run   # declara topología Rabbit
-cd rabbit-admin-ms && ./mvnw spring-boot:run
-cd fx-ms && ./mvnw spring-boot:run
-cd kafka-admin-ms && ./mvnw spring-boot:run
-cd backend && ./mvnw spring-boot:run
-./deploy.sh --config-local --api-local && cd frontend && npm run dev
+curl -X POST 'http://localhost:8083/api/cotizaciones/publicar?moneda=USD&fecha=2026-11-10'
 ```
 
 Requisitos: Java 21+, Docker, Node.
 
-### Pruebas
+---
 
-```bash
-cd backend && ./mvnw test
-cd notificaciones-ms && ./mvnw test
-cd rabbit-admin-ms && ./mvnw test
-cd fx-ms && ./mvnw -DskipTests package
-cd kafka-admin-ms && ./mvnw -DskipTests package
-```
+## 9. Por qué Kafka y no solo Rabbit
 
-## 12. Estructura del repositorio
+| | RabbitMQ (EP2) | Kafka (EP3) |
+| --- | --- | --- |
+| Rol | Cola de trabajo (notificar, ticket, ACK/DLQ) | Stream de mercado (muchos lectores, retención) |
+| Modelo | Mensaje consumido y sale | Log; cada consumer group con su offset |
+| Caso | `solicitud.creada` / `decidida` | `mercado.usd-clp` / `eur-clp` |
+
+---
+
+## 10. Estructura relevante
 
 | Ruta | Contenido |
 | --- | --- |
-| `backend/` | API presupuestos, JWT, productor Rabbit, cliente fx |
-| `frontend/` | SPA React |
-| `notificaciones-ms/` | Consumidores Rabbit (notificación, ticket, DLQ) |
-| `rabbit-admin-ms/` | API REST de administración RabbitMQ |
-| `fx-ms/` | Productor/consumidores Kafka + API cotizaciones |
-| `kafka-admin-ms/` | API REST de tópicos Kafka |
-| `docker/rabbitmq/` | Compose cluster 3 nodos |
-| `docker/kafka/` | Compose ZK + Kafka + Kafka UI |
-| `terraform/` | Cognito, API GW, ECS, RDS, EC2 Rabbit, Amplify |
-| `scripts/` | Publicación ECS / MS |
+| `fx-ms/` | Productor, consumidores, store, API cotizaciones, DLT |
+| `kafka-admin-ms/` | REST tópicos / config |
+| `docker/kafka/` | ZooKeeper + Kafka + Kafka UI |
+| `backend/` | Presupuestos + cliente fx + productor Rabbit |
+| `frontend/` | Panel (moneda, fecha, monto a devolver) |
+| `scripts/dev-up.sh` / `dev-down.sh` | Stack local demo |
+| `arquitectura.mmd` | Diagrama completo (Cognito + Rabbit + Kafka) |
+| `notificaciones-ms/` / `rabbit-admin-ms/` / `docker/rabbitmq/` | EP2 (contexto) |
+| `terraform/` | EA1/EP2 en AWS (Cognito, API GW, ECS, RDS, Rabbit EC2) |
 
-## 13. CI/CD
+---
 
-| Workflow | Propósito |
-| --- | --- |
-| `frontend_compile.yml` | Build / tests del frontend |
-| `frontend_deploy.yml` | Despliegue Amplify |
-| `backend_compile.yml` | `verify` del backend |
-| `backend_deploy.yml` | Imagen y servicio ECS del backend |
-| `microservicios_compile.yml` | Compilación de MS (Rabbit + Kafka) |
-| `user_token_ms_deploy.yml` | Lambda pre-token Cognito |
+## 11. Antecedentes (EA1 / EP2) — referencia corta
 
-Tras un lab Academy nuevo, actualizar credenciales AWS y, si cambió la IP del backend, reapuntar la integración del API Gateway.
+- **Auth:** Cognito Hosted UI, PKCE; scopes `presupuestos/read|write|decidir`.
+- **Rabbit:** exchange `presupuestos.exchange`, colas quorum, DLQ, ACK manual; admin en `:8082`.
+- **AWS (lab):** Terraform + ECS backend/notificaciones/rabbit-admin; Kafka/fx en esta entrega se demuestran en local.
+
+CI: workflows de compile/deploy frontend, backend y microservicios en `.github/workflows/`.
