@@ -24,5 +24,9 @@ class CotizacionStoreTest {
         assertEquals(950.0, store.porFecha(MonedaFx.USD, d2).orElseThrow().tasaClp());
         assertEquals(900.0, store.porFecha(MonedaFx.USD, LocalDate.of(2026, 1, 11)).orElseThrow().tasaClp());
         assertTrue(store.ultima(MonedaFx.USD).isPresent());
+
+        store.limpiar();
+        assertTrue(store.porFecha(MonedaFx.USD, d2).isEmpty());
+        assertTrue(store.ultima(MonedaFx.USD).isEmpty());
     }
 }

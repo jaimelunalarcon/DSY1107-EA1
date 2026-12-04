@@ -79,15 +79,17 @@ Archivo: `docker/kafka/docker-compose.yml`.
 | Group id | Función |
 | --- | --- |
 | `fx-monitor` | Alerta si la tasa varía ≥ umbral (`fx.umbral-alerta-porcentaje`) |
-| `fx-historial` | Persiste en `CotizacionStore` (clave `moneda\|fecha`) para liquidar |
+| `fx-historial` | Reconstruye `CotizacionStore` (clave `moneda\|fecha`) para liquidar |
 
 - **Productor:** `CotizacionProductor` publica ~cada 60s (Frankfurter; mock si la API falla). Key = moneda.
-- **Idempotencia:** el store hace `put` por fecha; reprocesar no duplica efectos. La liquidación en backend es idempotente si ya existe `montoClp`.
+- **Store en memoria + retención Kafka:** `CotizacionStore` no sobrevive un reinicio del proceso. Por eso `fx-historial` implementa `ConsumerSeekAware` y hace **`seekToBeginning`** en la primera asignación de cada partición: vuelve a leer el log retenido y repuebla el store. Sin eso, los offsets ya committeados dejarían el store vacío y las consultas caerían a `frankfurter-directo`, contradiciendo el uso de Kafka como historial por fecha.
+- **Idempotencia:** el store hace `put` por fecha; reprocesar el log no duplica efectos. La liquidación en backend es idempotente si ya existe `montoClp`.
 
 Código clave:
 
 - `fx-ms/.../servicio/CotizacionProductor.java`
-- `fx-ms/.../kafka/CotizacionConsumidores.java`
+- `fx-ms/.../kafka/CotizacionHistorialConsumidor.java` (`seekToBeginning`)
+- `fx-ms/.../kafka/CotizacionConsumidores.java` (`fx-monitor`)
 - `fx-ms/.../servicio/CotizacionStore.java`
 - `fx-ms/.../config/KafkaTopologiaConfig.java`
 

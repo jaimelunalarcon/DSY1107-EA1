@@ -11,12 +11,20 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Historial en memoria (alimentado por consumer group fx-historial). */
+/**
+ * Historial en memoria alimentado por {@code fx-historial}.
+ * Tras reinicio el listener hace {@code seekToBeginning} y vuelve a cargar desde la retención Kafka.
+ */
 @Component
 public class CotizacionStore {
 
     private final Map<String, CotizacionMensaje> porClave = new ConcurrentHashMap<>();
     private final Map<MonedaFx, CotizacionMensaje> ultima = new ConcurrentHashMap<>();
+
+    public void limpiar() {
+        porClave.clear();
+        ultima.clear();
+    }
 
     public void guardar(CotizacionMensaje c) {
         porClave.put(clave(c.moneda(), c.fecha()), c);
