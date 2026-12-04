@@ -6,6 +6,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
+import org.apache.kafka.common.TopicPartition;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
@@ -53,10 +54,15 @@ public class KafkaTopologiaConfig {
                 .build();
     }
 
-    /** Reintentos fijos + DLT (sufijo .DLT) tras agotar intentos. */
+    /**
+     * Reintentos fijos + DLT tras agotar intentos.
+     * Destino explícito {@code <topic>.DLT} (el default de Spring sería {@code <topic>-dlt}).
+     */
     @Bean
     DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, Object> template) {
-        DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(template);
+        DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
+                template,
+                (record, ex) -> new TopicPartition(record.topic() + ".DLT", record.partition()));
         DefaultErrorHandler handler = new DefaultErrorHandler(recoverer, new FixedBackOff(1_000L, 2L));
         handler.addNotRetryableExceptions(IllegalArgumentException.class);
         return handler;
