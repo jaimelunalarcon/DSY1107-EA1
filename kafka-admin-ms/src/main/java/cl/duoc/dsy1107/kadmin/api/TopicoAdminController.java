@@ -1,15 +1,14 @@
 package cl.duoc.dsy1107.kadmin.api;
 
 import cl.duoc.dsy1107.kadmin.dto.CrearTopicoRequest;
+import cl.duoc.dsy1107.kadmin.dto.ExpandirParticionesRequest;
 import cl.duoc.dsy1107.kadmin.dto.TopicoVista;
 import cl.duoc.dsy1107.kadmin.servicio.TopicoAdminService;
 
 import jakarta.validation.Valid;
 
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -37,10 +36,22 @@ public class TopicoAdminController {
         return servicio.listar();
     }
 
+    @GetMapping("/{nombre}")
+    public TopicoVista obtener(@PathVariable String nombre) {
+        return servicio.obtener(nombre);
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public TopicoVista crear(@Valid @RequestBody CrearTopicoRequest req) {
         return servicio.crear(req);
+    }
+
+    @PostMapping("/{nombre}/particiones")
+    public TopicoVista expandirParticiones(
+            @PathVariable String nombre,
+            @Valid @RequestBody ExpandirParticionesRequest req) {
+        return servicio.expandirParticiones(nombre, req);
     }
 
     @DeleteMapping("/{nombre}")
@@ -54,10 +65,5 @@ public class TopicoAdminController {
             @PathVariable String nombre,
             @RequestBody Map<String, String> cambios) {
         return servicio.actualizarConfig(nombre, cambios);
-    }
-
-    @ExceptionHandler(IllegalStateException.class)
-    public ResponseEntity<Map<String, String>> error(IllegalStateException e) {
-        return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
     }
 }

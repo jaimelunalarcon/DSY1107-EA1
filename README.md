@@ -48,23 +48,23 @@ Frankfurter (o mock)
         |
         +-- Rabbit (EP2) solicitud.decidida --> tickets
 
-ZooKeeper (:2181) coordina el broker Kafka (:9092)
+ZooKeeper (:2181) coordina el clúster Kafka (3 brokers :9092–9094)
 Kafka UI (:8090) · kafka-admin-ms (:8084)
 ```
 
-Stack local: `docker/kafka` → **ZooKeeper + Kafka + Kafka UI**. Las apps (`fx-ms`, `kafka-admin-ms`, backend) hablan con el **broker** (`localhost:9092`), no con ZooKeeper.
+Stack local: `docker/kafka` → **ZooKeeper + 3 brokers Kafka + Kafka UI**. Bootstrap: `localhost:9092,9093,9094`. Réplicas **3** y `min.insync.replicas=2` (así `acks=all` del productor exige quorum de escritura). Las apps no hablan con ZooKeeper.
 
 ---
 
 ## 3. ZooKeeper en este proyecto
 
-ZooKeeper (`ep5-zookeeper`, puerto **2181**) es el servicio de **coordinación** del Kafka en modo ZK (imagen Confluent 7.5):
+ZooKeeper (`ep5-zookeeper`, puerto **2181**) coordina el **clúster de 3 brokers** en modo ZK (Confluent 7.5):
 
 - Metadatos de brokers, controller y tópicos/particiones
-- Kafka arranca con `depends_on: zookeeper` y `KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181`
+- Cada broker usa `KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181`
 - **No** transporta cotizaciones ni reemplaza Rabbit; el stream va por Kafka
 
-Archivo: `docker/kafka/docker-compose.yml`.
+Archivo: `docker/kafka/docker-compose.yml` (`kafka1`/`kafka2`/`kafka3`).
 
 ---
 
@@ -78,15 +78,15 @@ Archivo: `docker/kafka/docker-compose.yml`.
 
 ### Parámetros por tópico
 
-Configurados en `fx.mercado` / `fx.dlt` / beans `NewTopic` (`KafkaTopologiaConfig`). RF = `fx.replication-factor` (1 en lab).
+Configurados en `fx.mercado` / `fx.dlt` / beans `NewTopic` (`KafkaTopologiaConfig`). RF = `fx.replication-factor` (**3**). Todos llevan `min.insync.replicas=2`.
 
 | Tópico | Particiones | RF | retention.ms | cleanup.policy | Justificación |
 | --- | --- | --- | --- | --- | --- |
-| `mercado.usd-clp` | 3 | 1 | 5184000000 (60 d) | delete | Plazo de rendición de viáticos por `fechaCompra`; varias particiones para el stream |
-| `mercado.eur-clp` | 3 | 1 | 5184000000 (60 d) | delete | Igual que USD |
-| `mercado.usd-clp.DLT` | 1 | 1 | 5184000000 (60 d) | delete | Auditoría / revisión manual de poison messages; 1 partición basta |
-| `mercado.eur-clp.DLT` | 1 | 1 | 5184000000 (60 d) | delete | Igual que DLT USD |
-| `fx.ultima-cotizacion` | 1 | 1 | n/a (compact) | compact | Estado actual por moneda; `segment.ms=60s` y `min.cleanable.dirty.ratio=0.1` para ver compactación en demo |
+| `mercado.usd-clp` | 3 | 3 | 5184000000 (60 d) | delete | Plazo de rendición de viáticos por `fechaCompra`; varias particiones para el stream |
+| `mercado.eur-clp` | 3 | 3 | 5184000000 (60 d) | delete | Igual que USD |
+| `mercado.usd-clp.DLT` | 1 | 3 | 5184000000 (60 d) | delete | Auditoría / revisión manual de poison messages; 1 partición basta |
+| `mercado.eur-clp.DLT` | 1 | 3 | 5184000000 (60 d) | delete | Igual que DLT USD |
+| `fx.ultima-cotizacion` | 1 | 3 | n/a (compact) | compact | Estado actual por moneda; `segment.ms=60s` y `min.cleanable.dirty.ratio=0.1` para ver compactación en demo |
 
 Kafka borra por **segmento**: `retention.ms` es un mínimo garantizado de conservación, no un corte exacto al milisegundo.
 
@@ -135,14 +135,33 @@ Archivos: `backend/.../fx/CotizacionCliente.java`, `SolicitudPresupuestoService.
 
 ## 7. kafka-admin-ms (`:8084`)
 
+### Tópicos
+
 | Método | Ruta | Descripción |
 | --- | --- | --- |
-| GET | `/api/topicos` | Lista (+ `retention.ms`) |
+| GET | `/api/topicos` | Lista (+ configs) |
+| GET | `/api/topicos/{nombre}` | Detalle; **404** si no existe |
 | POST | `/api/topicos` | Crea tópico |
+| POST | `/api/topicos/{nombre}/particiones` | `createPartitions` (`totalCount` > actual) |
 | PUT | `/api/topicos/{nombre}/config` | Config (p. ej. `retention.ms`) |
-| DELETE | `/api/topicos/{nombre}` | Elimina |
+| DELETE | `/api/topicos/{nombre}` | Elimina; **404** si no existe |
 
-`retention.ms` controla cuánto tiempo el log conserva cotizaciones para liquidar por fecha.
+### Consumer groups
+
+| Método | Ruta | Descripción |
+| --- | --- | --- |
+| GET | `/api/grupos` | `listConsumerGroups` |
+| GET | `/api/grupos/{id}` | Miembros, offsets y **lag** |
+| DELETE | `/api/grupos/{id}` | Elimina el group |
+| POST | `/api/grupos/{id}/offsets/reset` | `alterConsumerGroupOffsets` (grupo sin consumidores activos) |
+
+Ejemplo reset:
+
+```bash
+curl -X POST http://localhost:8084/api/grupos/fx-historial/offsets/reset \
+  -H 'Content-Type: application/json' \
+  -d '{"offsets":[{"topic":"mercado.usd-clp","partition":0,"offset":0}]}'
+```
 
 ---
 
@@ -155,7 +174,8 @@ Archivos: `backend/.../fx/CotizacionCliente.java`, `SolicitudPresupuestoService.
 
 # Manual
 docker compose -f docker/kafka/docker-compose.yml up -d
-# UI: http://localhost:8090 · bootstrap: localhost:9092 · ZK: 2181
+# UI: http://localhost:8090 · bootstrap: localhost:9092,9093,9094 · ZK: 2181
+# Si cambias de 1→3 brokers: down -v y up de nuevo (tópicos viejos con RF=1 no sirven)
 
 cd fx-ms && ./mvnw -DskipTests package && java -jar target/fx-ms.jar          # :8083
 cd kafka-admin-ms && ./mvnw -DskipTests package && java -jar target/kafka-admin-ms.jar  # :8084

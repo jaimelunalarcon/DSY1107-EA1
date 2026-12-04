@@ -51,6 +51,7 @@ public class KafkaTopologiaConfig {
                 .compact()
                 .config(TopicConfig.MIN_CLEANABLE_DIRTY_RATIO_CONFIG, "0.1")
                 .config(TopicConfig.SEGMENT_MS_CONFIG, "60000")
+                .config(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "2")
                 .build();
     }
 
@@ -61,7 +62,8 @@ public class KafkaTopologiaConfig {
                 .replicas(props.replicationFactor())
                 .configs(Map.of(
                         TopicConfig.RETENTION_MS_CONFIG, String.valueOf(p.retentionMs()),
-                        TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE))
+                        TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE,
+                        TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "2"))
                 .build();
     }
 
@@ -72,7 +74,8 @@ public class KafkaTopologiaConfig {
                 .replicas(props.replicationFactor())
                 .configs(Map.of(
                         TopicConfig.RETENTION_MS_CONFIG, String.valueOf(p.retentionMs()),
-                        TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE))
+                        TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE,
+                        TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "2"))
                 .build();
     }
 
