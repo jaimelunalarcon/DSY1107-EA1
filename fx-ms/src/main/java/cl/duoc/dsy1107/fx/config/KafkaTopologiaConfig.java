@@ -3,6 +3,8 @@ package cl.duoc.dsy1107.fx.config;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.TopicConfig;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -18,6 +20,7 @@ import java.util.Map;
 @EnableConfigurationProperties(FxProperties.class)
 public class KafkaTopologiaConfig {
 
+    private static final Logger log = LoggerFactory.getLogger(KafkaTopologiaConfig.class);
     /** Log de cotizaciones por fecha: varias particiones + retención larga para liquidar viáticos. */
     @Bean
     NewTopic topicUsd(FxProperties props) {
@@ -87,9 +90,22 @@ public class KafkaTopologiaConfig {
     DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, Object> template) {
         DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
                 template,
-                (record, ex) -> new TopicPartition(record.topic() + ".DLT", -1));
+                (record, ex) -> {
+                    log.error("→ DLT {}.DLT | origen {}-{}@{} key={} | causa: {}",
+                            record.topic(), record.topic(), record.partition(), record.offset(),
+                            record.key(), causaRaiz(ex));
+                    return new TopicPartition(record.topic() + ".DLT", -1);
+                });
         DefaultErrorHandler handler = new DefaultErrorHandler(recoverer, new FixedBackOff(1_000L, 2L));
         handler.addNotRetryableExceptions(IllegalArgumentException.class);
         return handler;
+    }
+
+    private static String causaRaiz(Exception ex) {
+        Throwable t = ex;
+        while (t.getCause() != null) {
+            t = t.getCause();
+        }
+        return t.getClass().getSimpleName() + ": " + t.getMessage();
     }
 }

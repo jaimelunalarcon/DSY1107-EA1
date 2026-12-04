@@ -47,9 +47,21 @@ public class CotizacionProductor {
         CotizacionMensaje msg = new CotizacionMensaje(
                 moneda, tasa, fecha, "frankfurter", Instant.now());
         String key = moneda.name();
-        kafka.send(topic, key, msg);
-        kafka.send(props.topics().ultima(), key, msg);
+        enviar(topic, key, msg);
+        enviar(props.topics().ultima(), key, msg);
         log.info("Publicado {}={} CLP en {} y {} (fecha={})",
                 moneda, tasa, topic, props.topics().ultima(), fecha);
+    }
+
+    private void enviar(String topic, String key, CotizacionMensaje msg) {
+        kafka.send(topic, key, msg).whenComplete((res, ex) -> {
+            if (ex != null) {
+                log.error("Fallo al publicar en {} key={} (tasa={} fecha={}): {}",
+                        topic, key, msg.tasaClp(), msg.fecha(), ex.getMessage(), ex);
+            } else {
+                log.debug("Confirmado {} key={} → partición {} offset {}",
+                        topic, key, res.getRecordMetadata().partition(), res.getRecordMetadata().offset());
+            }
+        });
     }
 }
