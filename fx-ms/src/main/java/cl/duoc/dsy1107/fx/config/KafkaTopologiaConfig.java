@@ -1,12 +1,12 @@
 package cl.duoc.dsy1107.fx.config;
 
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.TopicConfig;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
-import org.apache.kafka.common.TopicPartition;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
@@ -18,51 +18,73 @@ import java.util.Map;
 @EnableConfigurationProperties(FxProperties.class)
 public class KafkaTopologiaConfig {
 
+    /** Log de cotizaciones por fecha: varias particiones + retención larga para liquidar viáticos. */
     @Bean
     NewTopic topicUsd(FxProperties props) {
-        return topicConRetencion(props.topics().usd(), props);
+        return topicMercado(props.topics().usd(), props);
     }
 
+    /** Log de cotizaciones por fecha: varias particiones + retención larga para liquidar viáticos. */
     @Bean
     NewTopic topicEur(FxProperties props) {
-        return topicConRetencion(props.topics().eur(), props);
+        return topicMercado(props.topics().eur(), props);
     }
 
+    /** DLT de mercado: una partición y retención para revisar fallos de validación/procesamiento. */
     @Bean
     NewTopic topicUsdDlt(FxProperties props) {
-        return TopicBuilder.name(props.topics().usd() + ".DLT")
-                .partitions(props.partitions())
-                .replicas(props.replicationFactor())
-                .build();
+        return topicDlt(props.topics().usd() + ".DLT", props);
     }
 
+    /** DLT de mercado: una partición y retención para revisar fallos de validación/procesamiento. */
     @Bean
     NewTopic topicEurDlt(FxProperties props) {
-        return TopicBuilder.name(props.topics().eur() + ".DLT")
-                .partitions(props.partitions())
+        return topicDlt(props.topics().eur() + ".DLT", props);
+    }
+
+    /** Solo la última cotización por key (USD/EUR) = estado actual, a diferencia del log de mercado. */
+    @Bean
+    NewTopic topicUltimaCotizacion(FxProperties props) {
+        return TopicBuilder.name(props.topics().ultima())
+                .partitions(1)
                 .replicas(props.replicationFactor())
+                .compact()
+                .config(TopicConfig.MIN_CLEANABLE_DIRTY_RATIO_CONFIG, "0.1")
+                .config(TopicConfig.SEGMENT_MS_CONFIG, "60000")
                 .build();
     }
 
-    private static NewTopic topicConRetencion(String nombre, FxProperties props) {
+    private static NewTopic topicMercado(String nombre, FxProperties props) {
+        FxProperties.TopicoParams p = props.mercado();
         return TopicBuilder.name(nombre)
-                .partitions(props.partitions())
+                .partitions(p.partitions())
                 .replicas(props.replicationFactor())
                 .configs(Map.of(
-                        TopicConfig.RETENTION_MS_CONFIG, String.valueOf(props.retentionMs()),
+                        TopicConfig.RETENTION_MS_CONFIG, String.valueOf(p.retentionMs()),
+                        TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE))
+                .build();
+    }
+
+    private static NewTopic topicDlt(String nombre, FxProperties props) {
+        FxProperties.TopicoParams p = props.dlt();
+        return TopicBuilder.name(nombre)
+                .partitions(p.partitions())
+                .replicas(props.replicationFactor())
+                .configs(Map.of(
+                        TopicConfig.RETENTION_MS_CONFIG, String.valueOf(p.retentionMs()),
                         TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE))
                 .build();
     }
 
     /**
      * Reintentos fijos + DLT tras agotar intentos.
-     * Destino explícito {@code <topic>.DLT} (el default de Spring sería {@code <topic>-dlt}).
+     * Destino {@code <topic>.DLT}; partición {@code -1} (la elige Kafka) porque DLT tiene 1 partición.
      */
     @Bean
     DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, Object> template) {
         DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
                 template,
-                (record, ex) -> new TopicPartition(record.topic() + ".DLT", record.partition()));
+                (record, ex) -> new TopicPartition(record.topic() + ".DLT", -1));
         DefaultErrorHandler handler = new DefaultErrorHandler(recoverer, new FixedBackOff(1_000L, 2L));
         handler.addNotRetryableExceptions(IllegalArgumentException.class);
         return handler;

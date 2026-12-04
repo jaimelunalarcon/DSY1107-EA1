@@ -5,12 +5,16 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "fx")
 public record FxProperties(
         Topics topics,
-        int partitions,
+        TopicoParams mercado,
+        TopicoParams dlt,
         short replicationFactor,
-        long retentionMs,
         String frankfurterBaseUrl,
         double umbralAlertaPorcentaje) {
 
-    public record Topics(String usd, String eur) {
+    public record Topics(String usd, String eur, String ultima) {
+    }
+
+    /** Particiones y retención de un tipo de tópico (mercado o DLT). */
+    public record TopicoParams(int partitions, long retentionMs) {
     }
 }

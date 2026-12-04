@@ -46,7 +46,10 @@ public class CotizacionProductor {
         }
         CotizacionMensaje msg = new CotizacionMensaje(
                 moneda, tasa, fecha, "frankfurter", Instant.now());
-        kafka.send(topic, moneda.name(), msg);
-        log.info("Publicado {}={} CLP en {} (fecha={})", moneda, tasa, topic, fecha);
+        String key = moneda.name();
+        kafka.send(topic, key, msg);
+        kafka.send(props.topics().ultima(), key, msg);
+        log.info("Publicado {}={} CLP en {} y {} (fecha={})",
+                moneda, tasa, topic, props.topics().ultima(), fecha);
     }
 }

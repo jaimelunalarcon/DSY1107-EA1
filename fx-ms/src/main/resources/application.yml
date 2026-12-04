@@ -25,9 +25,16 @@ fx:
   topics:
     usd: mercado.usd-clp
     eur: mercado.eur-clp
-  partitions: 3
+    ultima: fx.ultima-cotizacion
+  # Log de mercado: 3 particiones; 60 días alineados al plazo de rendición de viáticos por fechaCompra
+  mercado:
+    partitions: 3
+    retention-ms: 5184000000
+  # DLT: 1 partición basta para auditoría; misma ventana de 60 días para revisión manual
+  dlt:
+    partitions: 1
+    retention-ms: 5184000000
   replication-factor: 1
-  retention-ms: 604800000
   frankfurter-base-url: ${FX_API_URL:https://api.frankfurter.app}
   umbral-alerta-porcentaje: 2.0
   publish-interval-ms: 60000

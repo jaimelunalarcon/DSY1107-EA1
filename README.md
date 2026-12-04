@@ -72,49 +72,53 @@ Archivo: `docker/kafka/docker-compose.yml`.
 
 | Tópico | Uso |
 | --- | --- |
-| `mercado.usd-clp` | Eventos `CotizacionMensaje` USD→CLP |
-| `mercado.eur-clp` | Eventos `CotizacionMensaje` EUR→CLP |
+| `mercado.usd-clp` / `mercado.eur-clp` | Log de cotizaciones por fecha (historial / liquidar) |
 | `mercado.*.DLT` | Dead letter tras error / reintentos |
+| `fx.ultima-cotizacion` | Compactado: solo la última tasa por key USD/EUR |
+
+### Parámetros por tópico
+
+Configurados en `fx.mercado` / `fx.dlt` / beans `NewTopic` (`KafkaTopologiaConfig`). RF = `fx.replication-factor` (1 en lab).
+
+| Tópico | Particiones | RF | retention.ms | cleanup.policy | Justificación |
+| --- | --- | --- | --- | --- | --- |
+| `mercado.usd-clp` | 3 | 1 | 5184000000 (60 d) | delete | Plazo de rendición de viáticos por `fechaCompra`; varias particiones para el stream |
+| `mercado.eur-clp` | 3 | 1 | 5184000000 (60 d) | delete | Igual que USD |
+| `mercado.usd-clp.DLT` | 1 | 1 | 5184000000 (60 d) | delete | Auditoría / revisión manual de poison messages; 1 partición basta |
+| `mercado.eur-clp.DLT` | 1 | 1 | 5184000000 (60 d) | delete | Igual que DLT USD |
+| `fx.ultima-cotizacion` | 1 | 1 | n/a (compact) | compact | Estado actual por moneda; `segment.ms=60s` y `min.cleanable.dirty.ratio=0.1` para ver compactación en demo |
+
+Kafka borra por **segmento**: `retention.ms` es un mínimo garantizado de conservación, no un corte exacto al milisegundo.
 
 | Group id | Función |
 | --- | --- |
 | `fx-monitor` | Alerta si la tasa varía ≥ umbral (`fx.umbral-alerta-porcentaje`) |
 | `fx-historial` | Reconstruye `CotizacionStore` (clave `moneda\|fecha`) para liquidar |
 
-- **Productor:** `CotizacionProductor` publica ~cada 60s (Frankfurter; mock si la API falla). Key = moneda.
-- **Store en memoria + retención Kafka:** `CotizacionStore` no sobrevive un reinicio del proceso. Por eso `fx-historial` implementa `ConsumerSeekAware` y hace **`seekToBeginning`** en la primera asignación de cada partición: vuelve a leer el log retenido y repuebla el store. Sin eso, los offsets ya committeados dejarían el store vacío y las consultas caerían a `frankfurter-directo`, contradiciendo el uso de Kafka como historial por fecha.
-- **Idempotencia:** el store hace `put` por fecha; reprocesar el log no duplica efectos. La liquidación en backend es idempotente si ya existe `montoClp`.
+- **Productor:** publica al tópico de mercado **y** a `fx.ultima-cotizacion` (misma key = moneda).
+- **Store en memoria + retención Kafka:** `fx-historial` hace `seekToBeginning` al arrancar para repoblar el store desde el log.
+- **Idempotencia:** `put` por fecha; liquidación backend idempotente si ya hay `montoClp`.
 
-Código clave:
-
-- `fx-ms/.../servicio/CotizacionProductor.java`
-- `fx-ms/.../kafka/CotizacionHistorialConsumidor.java` (`seekToBeginning`)
-- `fx-ms/.../kafka/CotizacionConsumidores.java` (`fx-monitor`)
-- `fx-ms/.../servicio/CotizacionStore.java`
-- `fx-ms/.../config/KafkaTopologiaConfig.java`
+Código: `CotizacionProductor`, `CotizacionHistorialConsumidor`, `CotizacionConsumidores`, `CotizacionStore`, `KafkaTopologiaConfig`, `FxProperties`.
 
 ---
 
 ## 5. FixedBackOff y DLT
 
-En `KafkaTopologiaConfig`:
-
 ```java
 new DeadLetterPublishingRecoverer(template,
-    (record, ex) -> new TopicPartition(record.topic() + ".DLT", record.partition()));
+    (record, ex) -> new TopicPartition(record.topic() + ".DLT", -1)); // -1: elige Kafka (DLT de 1 partición)
 new DefaultErrorHandler(recoverer, new FixedBackOff(1_000L, 2L));
 handler.addNotRetryableExceptions(IllegalArgumentException.class);
 ```
 
 | Decisión | Motivo |
 | --- | --- |
-| **FixedBackOff(1s, 2 reintentos)** | Errores típicos son dato inválido o fallo corto; intervalo fijo, predecible y fácil de evidenciar |
-| **Sufijo `.DLT`** | El default de Spring es `-dlt`; aquí se fuerza `.DLT` para coincidir con los `NewTopic` |
-| **`IllegalArgumentException` no reintentable** | `tasaClp ≤ 0` no mejora con espera → DLT |
+| **FixedBackOff(1s, 2 reintentos)** | Dato inválido o fallo corto; intervalo fijo y demostrable |
+| **Sufijo `.DLT` + partición -1** | Coincide con `NewTopic`; DLT tiene 1 partición (no reusar `record.partition()`) |
+| **`IllegalArgumentException` no reintentable** | `tasaClp ≤ 0` → DLT sin esperar en vano |
 
-Evidencia típica: publicar `tasaClp = -1` → mensaje en `mercado.eur-clp.DLT` (Kafka UI).
-
-También: `ErrorHandlingDeserializer` en `application.yml` para no trabar el group con JSON corrupto.
+Evidencia: `tasaClp = -1` → `mercado.*.DLT`. También `ErrorHandlingDeserializer` en `application.yml`.
 
 ---
 
